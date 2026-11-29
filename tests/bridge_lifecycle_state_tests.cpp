@@ -8,13 +8,55 @@
 #include "netplay/bridge/native_resource_state.h"
 #include "netplay/bridge/console_handoff_policy.h"
 #include "netplay/bridge/host_protocol_state.h"
+#include "../src/netplay/hooks/scoped_options_ini_access.h"
 #include <cstdio>
+
+namespace
+{
+int iniReleaseCount = 0;
+}
+
+namespace netplay::bridge
+{
+bool BeginOptionsIniAccess(bool writeAccess, HostProtocolOverrideState* outState)
+{
+    outState->active = true;
+    outState->originalValue = "previous protocol preference";
+    return !writeAccess;
+}
+
+void EndOptionsIniAccess()
+{
+    ++iniReleaseCount;
+}
+}
+
 int main() {
     using namespace netplay::bridge;
     int failures = 0;
     const auto expect = [&](bool ok, const char* message) {
         if (!ok) { std::fprintf(stderr, "%s\n", message); ++failures; }
     };
+    {
+        netplay::options::ScopedOptionsIniAccess read(false);
+        expect(read.Acquired() && read.OverrideState().active
+               && read.OverrideState().originalValue == "previous protocol preference",
+               "INI read must retain the active protocol override returned by the bridge");
+    }
+    expect(iniReleaseCount == 1, "INI read must release its lock at scope exit");
+    {
+        netplay::options::ScopedOptionsIniAccess write(true);
+        expect(!write.Acquired() && write.OverrideState().active,
+               "denied INI write must retain the override that blocked it");
+    }
+    expect(iniReleaseCount == 1, "denied INI write must leave the lock released");
+    {
+        netplay::options::ScopedOptionsIniAccess read(false);
+        read.Release();
+        read.Release();
+        expect(!read.Acquired(), "a released guard must relinquish ownership");
+    }
+    expect(iniReleaseCount == 2, "an explicit release and destruction must unlock exactly once");
     async_host::ListenerStartup listener;
     listener.Begin(10, true);
     expect(!listener.ObserveCandidate(2, 20), "first listener observation must debounce");

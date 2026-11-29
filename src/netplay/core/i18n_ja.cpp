@@ -182,6 +182,7 @@ extern const Entry kJapanese[] = {
     {"EfzRevival spectator initialization failed", "EfzRevivalの観戦初期化に失敗しました"},
     {"EfzRevival spectator process ended during initialization", "EfzRevivalの観戦プロセスが初期化中に終了しました"},
     {"EfzRevival.dll unavailable", "EfzRevival.dllを利用できません"},
+    {"EfzRevival.ini changed. Reopen Options to load the latest settings.", "EfzRevival.iniが変更されました。オプションを開き直して最新の設定を読み込んでください。"},
     {"EfzRevival.ini is temporarily busy.", "EfzRevival.iniは一時的に使用中です。"},
     {"EfzRevival.ini is unavailable.", "EfzRevival.iniを利用できません。"},
     {"EfzRevival.ini not found.", "EfzRevival.iniが見つかりません。"},

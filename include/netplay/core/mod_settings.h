@@ -39,6 +39,7 @@ class ScopedIniWriteLock
 public:
     ScopedIniWriteLock();
     ~ScopedIniWriteLock();
+    bool Acquired() const { return owned_; }
     ScopedIniWriteLock(const ScopedIniWriteLock&) = delete;
     ScopedIniWriteLock& operator=(const ScopedIniWriteLock&) = delete;
 

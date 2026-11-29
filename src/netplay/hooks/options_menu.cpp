@@ -1,4 +1,6 @@
 #include "netplay/core/options_menu.h"
+#include "options_ini.h"
+#include "scoped_options_ini_access.h"
 
 #include "efz_netplay_state.h"
 #include "logger.h"
@@ -45,41 +47,6 @@ constexpr uint32_t kStatusDisplayMs = 1800;
 constexpr uint32_t kCaretBlinkMs = 350;
 constexpr uint32_t kMaxStringBytes = 255;
 constexpr uint32_t kMaxIntDigits = 10;
-
-enum class FileEncoding : uint8_t
-{
-    Utf16Le = 0,
-    Utf8Bom,
-    Utf8,
-};
-
-enum class ItemKind : uint8_t
-{
-    SectionHeader = 0,
-    String,
-    Integer,
-    KeyBinding,
-    Choice,
-    BoolText,
-    BoolInt,
-    Protocol,
-    Action,
-};
-
-struct Item
-{
-    ItemKind kind = ItemKind::String;
-    std::string sectionName;
-    std::string keyName;
-    std::wstring rawKeyName;
-    std::string currentValue;
-    std::string originalValue;
-    std::string originalIniValue;
-    std::string tooltipSummary;
-    std::vector<std::string> choiceValues;
-    int lineIndex = -1;
-    bool persistToIni = true;
-};
 
 struct EditState
 {
@@ -165,61 +132,8 @@ struct State
 
 State g_state = {};
 
-class ScopedOptionsIniAccess
-{
-public:
-    explicit ScopedOptionsIniAccess(bool writeAccess)
-        : acquired_(
-              netplay::bridge::BeginOptionsIniAccess(
-                  writeAccess,
-                  &overrideState_))
-    {
-    }
-
-    ~ScopedOptionsIniAccess()
-    {
-        Release();
-    }
-
-    ScopedOptionsIniAccess(const ScopedOptionsIniAccess&) = delete;
-    ScopedOptionsIniAccess& operator=(
-        const ScopedOptionsIniAccess&) = delete;
-
-    bool Acquired() const
-    {
-        return acquired_;
-    }
-
-    const netplay::bridge::HostProtocolOverrideState& OverrideState() const
-    {
-        return overrideState_;
-    }
-
-    void Release()
-    {
-        if (acquired_)
-        {
-            netplay::bridge::EndOptionsIniAccess();
-            acquired_ = false;
-        }
-    }
-
-private:
-    bool acquired_ = false;
-    netplay::bridge::HostProtocolOverrideState overrideState_ = {};
-};
-
 void EnsureSpecInitialized();
-std::wstring TrimWide(std::wstring_view value);
 std::string CollapseAsciiWhitespace(std::string text);
-std::string WideToUtf8(const std::wstring& wide);
-std::wstring Utf8ToWide(const std::string& utf8);
-bool DecodeUtf8(const std::vector<uint8_t>& bytes, size_t offset, std::wstring* outWide);
-bool DecodeAnsi(const std::vector<uint8_t>& bytes, size_t offset, std::wstring* outWide);
-bool ReadWideTextFile(const std::string& path, std::wstring* outText, FileEncoding* outEncoding);
-bool WriteWideTextFile(const std::string& path, const std::wstring& text, FileEncoding encoding);
-std::vector<std::wstring> SplitLines(const std::wstring& text);
-std::wstring JoinLines(const std::vector<std::wstring>& lines);
 bool IsDecorativeCommentLine(const std::wstring& line);
 std::wstring CleanCommentLine(const std::wstring& raw);
 std::string TruncateForFooter(std::string text);
@@ -232,7 +146,6 @@ bool IsTextEditable(const Item& item);
 bool IsKeyBindingEditable(const Item& item);
 bool IsToggleEditable(const Item& item);
 bool IsActionItem(const Item& item);
-bool IsDirty(const Item& item);
 bool HasDirtyItemsInCategory(int categoryIndex);
 bool HasUnsavedChanges();
 bool IsRootCategoryView();
@@ -339,23 +252,6 @@ void EnsureSpecInitialized()
     g_state.entries[0] = {NetplayMenuAction::BackToMain, kBackRow, "BACK"};
 }
 
-std::wstring TrimWide(std::wstring_view value)
-{
-    size_t begin = 0;
-    while (begin < value.size() && iswspace(value[begin]) != 0)
-    {
-        ++begin;
-    }
-
-    size_t end = value.size();
-    while (end > begin && iswspace(value[end - 1]) != 0)
-    {
-        --end;
-    }
-
-    return std::wstring(value.substr(begin, end - begin));
-}
-
 std::string CollapseAsciiWhitespace(std::string text)
 {
     std::string out;
@@ -376,236 +272,6 @@ std::string CollapseAsciiWhitespace(std::string text)
         lastWasSpace = false;
     }
     return netplay::text::TrimAscii(std::move(out));
-}
-
-std::string WideToUtf8(const std::wstring& wide)
-{
-    if (wide.empty())
-    {
-        return {};
-    }
-
-    const int bytes = WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
-    if (bytes <= 0)
-    {
-        return {};
-    }
-
-    std::string utf8(static_cast<size_t>(bytes), '\0');
-    (void)WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), utf8.data(), bytes, nullptr, nullptr);
-    return utf8;
-}
-
-std::wstring Utf8ToWide(const std::string& utf8)
-{
-    if (utf8.empty())
-    {
-        return {};
-    }
-
-    const int chars = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), nullptr, 0);
-    if (chars <= 0)
-    {
-        return {};
-    }
-
-    std::wstring wide(static_cast<size_t>(chars), L'\0');
-    (void)MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), wide.data(), chars);
-    return wide;
-}
-
-bool DecodeUtf8(const std::vector<uint8_t>& bytes, size_t offset, std::wstring* outWide)
-{
-    if (outWide == nullptr)
-    {
-        return false;
-    }
-
-    const char* data = reinterpret_cast<const char*>(bytes.data() + offset);
-    const int size = static_cast<int>(bytes.size() - offset);
-    const int chars = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, data, size, nullptr, 0);
-    if (chars <= 0)
-    {
-        return false;
-    }
-
-    outWide->assign(static_cast<size_t>(chars), L'\0');
-    (void)MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, data, size, outWide->data(), chars);
-    return true;
-}
-
-bool DecodeAnsi(const std::vector<uint8_t>& bytes, size_t offset, std::wstring* outWide)
-{
-    if (outWide == nullptr)
-    {
-        return false;
-    }
-
-    const char* data = reinterpret_cast<const char*>(bytes.data() + offset);
-    const int size = static_cast<int>(bytes.size() - offset);
-    const int chars = MultiByteToWideChar(CP_ACP, 0, data, size, nullptr, 0);
-    if (chars <= 0)
-    {
-        return false;
-    }
-
-    outWide->assign(static_cast<size_t>(chars), L'\0');
-    (void)MultiByteToWideChar(CP_ACP, 0, data, size, outWide->data(), chars);
-    return true;
-}
-
-bool ReadWideTextFile(const std::string& path, std::wstring* outText, FileEncoding* outEncoding)
-{
-    if (outText == nullptr || outEncoding == nullptr)
-    {
-        return false;
-    }
-
-    std::ifstream file(path, std::ios::binary);
-    if (!file)
-    {
-        return false;
-    }
-
-    // The editor holds several copies of the text; a real EfzRevival.ini is a few KB.
-    constexpr std::streamoff kMaxIniBytes = 1024 * 1024;
-    file.seekg(0, std::ios::end);
-    const std::streamoff fileBytes = file.tellg();
-    if (fileBytes < 0 || fileBytes > kMaxIniBytes)
-    {
-        mod::Log("OptionsMenu: refusing '%s', size %lld is not a plausible INI", path.c_str(), static_cast<long long>(fileBytes));
-        return false;
-    }
-    file.seekg(0, std::ios::beg);
-
-    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    if (bytes.size() >= 2 && bytes[0] == 0xFFu && bytes[1] == 0xFEu)
-    {
-        *outEncoding = FileEncoding::Utf16Le;
-        const size_t codeUnits = (bytes.size() - 2) / 2;
-        outText->assign(codeUnits, L'\0');
-        if (codeUnits > 0)
-        {
-            std::memcpy(outText->data(), bytes.data() + 2, codeUnits * sizeof(wchar_t));
-        }
-        return true;
-    }
-
-    if (bytes.size() >= 3 && bytes[0] == 0xEFu && bytes[1] == 0xBBu && bytes[2] == 0xBFu)
-    {
-        *outEncoding = FileEncoding::Utf8Bom;
-        return DecodeUtf8(bytes, 3, outText);
-    }
-
-    *outEncoding = FileEncoding::Utf8;
-    if (DecodeUtf8(bytes, 0, outText))
-    {
-        return true;
-    }
-    return DecodeAnsi(bytes, 0, outText);
-}
-
-bool WriteWideTextFile(const std::string& path, const std::wstring& text, FileEncoding encoding)
-{
-    // Never truncate the INI in place: an interrupted write would leave it empty.
-    if (text.empty())
-    {
-        return false;
-    }
-    const netplay::mod_settings::ScopedIniWriteLock writeLock;
-    const std::string temporaryPath = path + ".tmp";
-    bool written = false;
-    {
-        std::ofstream file(temporaryPath, std::ios::binary | std::ios::trunc);
-        if (!file)
-        {
-            return false;
-        }
-
-        if (encoding == FileEncoding::Utf16Le)
-        {
-            const uint8_t bom[2] = {0xFFu, 0xFEu};
-            file.write(reinterpret_cast<const char*>(bom), sizeof(bom));
-            if (!text.empty())
-            {
-                file.write(reinterpret_cast<const char*>(text.data()), static_cast<std::streamsize>(text.size() * sizeof(wchar_t)));
-            }
-        }
-        else
-        {
-            const std::string utf8 = WideToUtf8(text);
-            if (encoding == FileEncoding::Utf8Bom)
-            {
-                const uint8_t bom[3] = {0xEFu, 0xBBu, 0xBFu};
-                file.write(reinterpret_cast<const char*>(bom), sizeof(bom));
-            }
-            if (!utf8.empty())
-            {
-                file.write(utf8.data(), static_cast<std::streamsize>(utf8.size()));
-            }
-        }
-        file.flush();
-        written = file.good();
-    }
-
-    // Another reader can hold the INI open for a moment; the original stays intact until the swap succeeds.
-    for (int attempt = 0; written && attempt < 5; ++attempt)
-    {
-        if (MoveFileExA(temporaryPath.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE)
-        {
-            return true;
-        }
-        Sleep(20);
-    }
-    (void)DeleteFileA(temporaryPath.c_str());
-    return false;
-}
-
-std::vector<std::wstring> SplitLines(const std::wstring& text)
-{
-    std::vector<std::wstring> lines;
-    std::wstring current;
-    for (size_t i = 0; i < text.size(); ++i)
-    {
-        const wchar_t ch = text[i];
-        if (ch == L'\r')
-        {
-            if (i + 1 < text.size() && text[i + 1] == L'\n')
-            {
-                ++i;
-            }
-            lines.push_back(current);
-            current.clear();
-            continue;
-        }
-        if (ch == L'\n')
-        {
-            lines.push_back(current);
-            current.clear();
-            continue;
-        }
-        current.push_back(ch);
-    }
-    lines.push_back(current);
-    return lines;
-}
-
-std::wstring JoinLines(const std::vector<std::wstring>& lines)
-{
-    std::wstring text;
-    for (size_t i = 0; i < lines.size(); ++i)
-    {
-        text += lines[i];
-        if (i + 1 < lines.size())
-        {
-            text += L"\r\n";
-        }
-    }
-    if (!lines.empty())
-    {
-        text += L"\r\n";
-    }
-    return text;
 }
 
 bool IsDecorativeCommentLine(const std::wstring& line)
@@ -966,11 +632,6 @@ bool IsToggleEditable(const Item& item)
 bool IsActionItem(const Item& item)
 {
     return item.kind == ItemKind::Action;
-}
-
-bool IsDirty(const Item& item)
-{
-    return item.currentValue != item.originalValue;
 }
 
 bool HasDirtyItemsInCategory(int categoryIndex)
@@ -2091,158 +1752,6 @@ void ApplyRuntimeNetplaySettings()
     }
 }
 
-struct OthersIniDoc
-{
-    const wchar_t* key;
-    const wchar_t* comment;
-};
-
-constexpr OthersIniDoc kOthersIniDocs[] = {
-    {L"Language", L"Language of the mod's menus: English or Japanese."},
-    {L"OfflineVsHumanMode", L"What \"VS Human\" on the title screen starts: VS Human or Tournament."},
-    {L"OnlineCustomColors",
-     L"Show your EDIT COLOR palettes to your opponent online, and see theirs.\n"
-     L"Opponents without the mod are not affected."},
-    {L"AsyncHostReturnKey",
-     L"Key that brings the netplay menu back while you wait for an opponent in-game.\n"
-     L"Uses the DIK_ key names listed in this file."},
-    {L"CheckForUpdates", L"Look for a newer mod release on GitHub once per launch. Nothing is downloaded."},
-    {L"ConnectionCheck", L"While hosting over IPv4, ask a test server whether other players can reach you."},
-    {L"MenuTtfText", L"Draw menu text with a smooth TTF font instead of the pixel font."},
-    {L"MenuTtfFont", L"Font used for menu text."},
-    {L"HostingTipFont", L"Font used for the \"Hosting...\" tip shown in-game."},
-    {L"HideEmptySetsInBattleLog", L"Hide sets that ended 0-0 in the Battle Log."},
-    {L"WriteLogFile", L"Write efz_netplay_mod.log while the mod is running."},
-    {L"PreserveModLogAcrossLaunches", L"Keep the old efz_netplay_mod.log instead of starting a fresh one each launch."},
-    {L"PreserveRevivalLogsAcrossLaunches", L"Keep the old logEfz.txt instead of starting a fresh one each launch."},
-    {L"EnableConsole", L"Open a console window showing the mod log when the game starts."},
-    {L"EnableDebugMenu", L"Enable the debug overlay. Toggle it with the \\ (backslash) key."},
-};
-
-std::wstring IniLineKey(const std::wstring& line)
-{
-    const std::wstring trimmed = TrimWide(line);
-    const size_t equals = trimmed.find(L'=');
-    if (trimmed.empty() || trimmed[0] == L';' || trimmed[0] == L'[' || equals == std::wstring::npos)
-    {
-        return {};
-    }
-    return TrimWide(std::wstring_view(trimmed).substr(0, equals));
-}
-
-struct OthersIniRange
-{
-    int begin = -1;
-    int oldEnd = -1;
-    int newEnd = -1;
-};
-
-// Rewrites [Others] from its header to its last key. Comments inside that range are regenerated, so the result is stable across saves.
-OthersIniRange FormatOthersIniSection(std::vector<std::wstring>& lines)
-{
-    OthersIniRange range;
-    int header = -1;
-    int lastKey = -1;
-    for (int index = 0; index < static_cast<int>(lines.size()); ++index)
-    {
-        const std::wstring trimmed = TrimWide(lines[static_cast<size_t>(index)]);
-        if (!trimmed.empty() && trimmed[0] == L'[')
-        {
-            if (header >= 0)
-            {
-                break;
-            }
-            if (_wcsicmp(trimmed.c_str(), L"[Others]") == 0)
-            {
-                header = index;
-            }
-            continue;
-        }
-        if (header >= 0 && !IniLineKey(trimmed).empty())
-        {
-            lastKey = index;
-        }
-    }
-    if (lastKey < 0)
-    {
-        return range;
-    }
-
-    std::vector<std::pair<std::wstring, std::wstring>> pairs;
-    for (int index = header + 1; index <= lastKey; ++index)
-    {
-        const std::wstring& line = lines[static_cast<size_t>(index)];
-        const std::wstring key = IniLineKey(line);
-        if (!key.empty())
-        {
-            pairs.emplace_back(key, TrimWide(std::wstring_view(line).substr(line.find(L'=') + 1)));
-        }
-    }
-
-    std::vector<std::wstring> out;
-    const auto emitComment = [&](const std::wstring& text)
-    {
-        out.emplace_back();
-        out.emplace_back(L";/*");
-        size_t start = 0;
-        while (start <= text.size())
-        {
-            const size_t end = (std::min)(text.find(L'\n', start), text.size());
-            out.push_back(L"; * " + text.substr(start, end - start));
-            start = end + 1;
-        }
-        out.emplace_back(L"; */");
-    };
-    const auto emitPair = [&](const std::pair<std::wstring, std::wstring>& pair)
-    {
-        std::wstring line = pair.first;
-        if (line.size() < 34)
-        {
-            line.resize(34, L' ');
-        }
-        out.push_back(line + L" = " + pair.second);
-    };
-
-    emitComment(
-        L"Settings of the In-game Netplay mod. EfzRevival itself does not read this section.\n"
-        L"Most of them can also be changed in-game under OPTIONS.");
-    std::vector<bool> used(pairs.size(), false);
-    for (const OthersIniDoc& doc : kOthersIniDocs)
-    {
-        for (size_t index = 0; index < pairs.size(); ++index)
-        {
-            if (!used[index] && _wcsicmp(pairs[index].first.c_str(), doc.key) == 0)
-            {
-                used[index] = true;
-                emitComment(doc.comment);
-                emitPair(pairs[index]);
-                break;
-            }
-        }
-    }
-    bool wroteInternalHeader = false;
-    for (size_t index = 0; index < pairs.size(); ++index)
-    {
-        if (used[index])
-        {
-            continue;
-        }
-        if (!wroteInternalHeader)
-        {
-            emitComment(L"Internal and experimental keys. Leave them alone unless you were asked to change one.");
-            wroteInternalHeader = true;
-        }
-        emitPair(pairs[index]);
-    }
-
-    range.begin = header + 1;
-    range.oldEnd = lastKey + 1;
-    range.newEnd = range.begin + static_cast<int>(out.size());
-    lines.erase(lines.begin() + range.begin, lines.begin() + range.oldEnd);
-    lines.insert(lines.begin() + range.begin, out.begin(), out.end());
-    return range;
-}
-
 bool SaveItemsToDisk()
 {
     g_state.lastSaveError.clear();
@@ -2281,138 +1790,16 @@ bool SaveItemsToDisk()
         return false;
     }
 
-    std::vector<std::wstring> updatedLines = g_state.lines;
-    auto shiftLineIndices = [&](int fromLine)
+    const auto result = WriteEditedItemsToDisk(g_state.iniPath, g_state.encoding, g_state.lines, g_state.items);
+    if (result != IniSaveResult::Saved)
     {
-        for (Item& other : g_state.items)
-        {
-            if (other.lineIndex >= fromLine)
-            {
-                ++other.lineIndex;
-            }
-        }
-    };
-
-    for (Item& item : g_state.items)
-    {
-        if (!item.persistToIni)
-        {
-            continue;
-        }
-        if (item.lineIndex >= 0 && item.lineIndex < static_cast<int>(updatedLines.size()))
-        {
-            const std::string& valueToPersist =
-                item.kind == ItemKind::Protocol
-                        && !IsDirty(item)
-                    ? item.originalIniValue
-                    : item.currentValue;
-            updatedLines[static_cast<size_t>(item.lineIndex)] =
-                item.rawKeyName + L"="
-                + Utf8ToWide(valueToPersist);
-            continue;
-        }
-    }
-
-    int syntheticOthersInsertLine = -1;
-    for (const Item& item : g_state.items)
-    {
-        if (item.persistToIni && item.sectionName == "Others" && item.lineIndex >= 0)
-        {
-            syntheticOthersInsertLine = (std::max)(syntheticOthersInsertLine, item.lineIndex + 1);
-        }
-    }
-
-    if (syntheticOthersInsertLine < 0)
-    {
-        bool insideOthers = false;
-        for (int lineIndex = 0; lineIndex < static_cast<int>(updatedLines.size()); ++lineIndex)
-        {
-            const std::wstring trimmed = TrimWide(updatedLines[static_cast<size_t>(lineIndex)]);
-            if (!trimmed.empty() && trimmed.front() == L'[' && trimmed.back() == L']')
-            {
-                const std::wstring sectionName = TrimWide(std::wstring_view(trimmed).substr(1, trimmed.size() - 2));
-                if (insideOthers)
-                {
-                    syntheticOthersInsertLine = lineIndex;
-                    break;
-                }
-                insideOthers = (sectionName == L"Others");
-                if (insideOthers)
-                {
-                    syntheticOthersInsertLine = lineIndex + 1;
-                }
-                continue;
-            }
-
-            if (insideOthers)
-            {
-                syntheticOthersInsertLine = lineIndex + 1;
-            }
-        }
-    }
-
-    if (syntheticOthersInsertLine < 0)
-    {
-        syntheticOthersInsertLine = static_cast<int>(updatedLines.size());
-        if (!updatedLines.empty() && !TrimWide(updatedLines.back()).empty())
-        {
-            updatedLines.push_back(L"");
-            ++syntheticOthersInsertLine;
-        }
-        updatedLines.push_back(L"[Others]");
-        syntheticOthersInsertLine = static_cast<int>(updatedLines.size());
-    }
-
-    for (Item& item : g_state.items)
-    {
-        if (!item.persistToIni || item.sectionName != "Others" || item.lineIndex >= 0)
-        {
-            continue;
-        }
-
-        updatedLines.insert(
-            updatedLines.begin() + syntheticOthersInsertLine,
-            item.rawKeyName + L"=" + Utf8ToWide(item.currentValue));
-        shiftLineIndices(syntheticOthersInsertLine);
-        item.lineIndex = syntheticOthersInsertLine;
-        ++syntheticOthersInsertLine;
-    }
-
-    const OthersIniRange othersRange = FormatOthersIniSection(updatedLines);
-    if (othersRange.begin >= 0)
-    {
-        for (Item& item : g_state.items)
-        {
-            if (item.lineIndex >= othersRange.oldEnd)
-            {
-                item.lineIndex += othersRange.newEnd - othersRange.oldEnd;
-            }
-            else if (item.lineIndex >= othersRange.begin)
-            {
-                const std::wstring itemKey = TrimWide(item.rawKeyName);
-                item.lineIndex = -1;
-                for (int index = othersRange.begin; index < othersRange.newEnd; ++index)
-                {
-                    if (IniLineKey(updatedLines[static_cast<size_t>(index)]) == itemKey)
-                    {
-                        item.lineIndex = index;
-                        break;
-                    }
-                }
-            }
-        }
-    }
-
-    const std::wstring joined = JoinLines(updatedLines);
-    if (!WriteWideTextFile(g_state.iniPath, joined, g_state.encoding))
-    {
-        g_state.lastSaveError = I18N_KEY("Could not write EfzRevival.ini.");
-        mod::Log("OptionsMenu: failed to save '%s'", g_state.iniPath.c_str());
+        g_state.lastSaveError = result == IniSaveResult::FileChanged
+            ? I18N_KEY("EfzRevival.ini changed. Reopen Options to load the latest settings.")
+            : I18N_KEY("Could not write EfzRevival.ini.");
         return false;
     }
 
     iniAccess.Release();
-    g_state.lines = std::move(updatedLines);
     for (Item& item : g_state.items)
     {
         if (item.kind != ItemKind::Protocol || IsDirty(item))
@@ -4089,10 +3476,14 @@ void TidyIniFile()
 {
     const std::string path = ResolveRevivalIniPath();
     ScopedOptionsIniAccess iniAccess(true);
+    if (!iniAccess.Acquired())
+    {
+        return;
+    }
     const netplay::mod_settings::ScopedIniWriteLock writeLock;
     std::wstring text;
     FileEncoding encoding{};
-    if (path.empty() || !iniAccess.Acquired() || !ReadWideTextFile(path, &text, &encoding))
+    if (path.empty() || !writeLock.Acquired() || !ReadWideTextFile(path, &text, &encoding))
     {
         return;
     }
@@ -4104,7 +3495,7 @@ void TidyIniFile()
     }
     const std::vector<std::wstring> before = SplitLines(text);
     std::vector<std::wstring> lines = before;
-    (void)FormatOthersIniSection(lines);
+    FormatOthersIniSection(lines);
     if (lines != before && !WriteWideTextFile(path, JoinLines(lines), encoding))
     {
         mod::Log("OptionsMenu: could not tidy '%s'", path.c_str());

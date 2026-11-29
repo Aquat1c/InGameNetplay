@@ -266,7 +266,8 @@ void Reload()
     // Seeding a missing or empty file would leave an INI with only [Others] in it.
     const ScopedIniWriteLock writeLock;
     WIN32_FILE_ATTRIBUTE_DATA iniInfo = {};
-    if (GetFileAttributesExW(iniPath.c_str(), GetFileExInfoStandard, &iniInfo) != FALSE
+    if (writeLock.Acquired()
+        && GetFileAttributesExW(iniPath.c_str(), GetFileExInfoStandard, &iniInfo) != FALSE
         && (iniInfo.nFileSizeLow != 0 || iniInfo.nFileSizeHigh != 0))
     {
         SeedIniKeyIfMissing(L"Others", L"OnlineCustomColors", L"1", iniPath);

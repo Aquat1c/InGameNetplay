@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(EFZInGameNetplayMod VERSION 0.6.4.1 LANGUAGES C CXX)
+project(EFZInGameNetplayMod VERSION 0.6.4.2 LANGUAGES C CXX)
 
 include(CTest)
 
@@ -101,6 +101,7 @@ add_library(efz_netplay_mod SHARED
     src/netplay/core/version_compare.cpp
     src/netplay/hooks/menu_hooks.cpp
     src/netplay/hooks/battle_log_menu.cpp
+    src/netplay/hooks/options_ini.cpp
     src/netplay/hooks/options_menu.cpp
     src/netplay/hooks/player_rooms_menu.cpp
     src/netplay/hooks/title_assets.cpp
@@ -436,6 +437,16 @@ if(BUILD_TESTING AND WIN32)
     target_compile_features(helper_delay_disconnect_tests PRIVATE cxx_std_17)
     target_compile_definitions(helper_delay_disconnect_tests PRIVATE NOMINMAX)
     add_test(NAME helper_delay_disconnect_tests COMMAND helper_delay_disconnect_tests)
+
+    add_executable(options_ini_tests tests/options_ini_tests.cpp
+        src/netplay/hooks/options_ini.cpp src/netplay/core/mod_settings.cpp)
+    target_include_directories(options_ini_tests PRIVATE include)
+    target_compile_features(options_ini_tests PRIVATE cxx_std_17)
+    target_compile_definitions(options_ini_tests PRIVATE NOMINMAX)
+    if(MSVC)
+        target_compile_options(options_ini_tests PRIVATE /EHsc /utf-8)
+    endif()
+    add_test(NAME options_ini_tests COMMAND options_ini_tests)
 
     add_executable(console_delay_prompt_tests tests/console_delay_prompt_tests.cpp)
     target_include_directories(console_delay_prompt_tests PRIVATE include)

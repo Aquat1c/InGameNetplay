@@ -3,6 +3,7 @@
 #include "logger.h"
 #include "netplay/assets/assets.h"
 #include "netplay/core/network_endpoint.h"
+#include "netplay/core/mod_settings.h"
 #include "netplay/core/validation.h"
 #include "netplay/hooks/debug_overlay.h"
 
@@ -641,6 +642,12 @@ void SaveNetplayJoinAddressToIni()
         return;
     }
 
+    const mod_settings::ScopedIniWriteLock writeLock;
+    if (!writeLock.Acquired())
+    {
+        mod::Log("SaveNetplayJoinAddressToIni: INI is busy");
+        return;
+    }
     const std::wstring wideJoinAddress = Utf8ToWide(parsedInput.host);
     if (WritePrivateProfileStringW(
             L"Network",

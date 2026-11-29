@@ -1,4 +1,5 @@
 #include "netplay/hooks/internal/shared.h"
+#include "scoped_options_ini_access.h"
 #include "netplay/assets/assets.h"
 #include "netplay/bridge/async_hosting.h"
 #include "netplay/bridge/frontend_return.h"
@@ -3537,14 +3538,15 @@ static void RestoreHostingOverlayFromAsyncHost()
 
 static void LoadSerializedNetplayMenuSettingsFromIni()
 {
-    netplay::bridge::HostProtocolOverrideState protocolOverrideAtLoad;
-    const bool hasSerializedIniRead =
-        netplay::bridge::BeginOptionsIniAccess(
-            false,
-            &protocolOverrideAtLoad);
+    netplay::options::ScopedOptionsIniAccess iniAccess(false);
+    if (!iniAccess.Acquired())
+    {
+        mod::Log("EnterNetplayMenu: serialized INI read access unavailable");
+        return;
+    }
+    const auto& protocolOverrideAtLoad = iniAccess.OverrideState();
     LoadNetplayMenuSettingsFromIni();
-    if (hasSerializedIniRead
-        && protocolOverrideAtLoad.active
+    if (protocolOverrideAtLoad.active
         && g_netplayMenuState.hostFamily
             != protocolOverrideAtLoad.originalFamily)
     {
@@ -3559,15 +3561,6 @@ static void LoadSerializedNetplayMenuSettingsFromIni()
                 protocolOverrideAtLoad.originalFamily));
         g_netplayMenuState.hostFamily =
             protocolOverrideAtLoad.originalFamily;
-    }
-    if (hasSerializedIniRead)
-    {
-        netplay::bridge::EndOptionsIniAccess();
-    }
-    else
-    {
-        mod::Log(
-            "EnterNetplayMenu: serialized INI read access unavailable");
     }
 }
 

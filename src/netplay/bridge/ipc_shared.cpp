@@ -518,6 +518,11 @@ bool RecoverProtocolOverrideFromMarkerUnlocked(
     const std::wstring& iniPath,
     const char* reason)
 {
+    const mod_settings::ScopedIniWriteLock writeLock;
+    if (!writeLock.Acquired())
+    {
+        return false;
+    }
     const std::wstring markerPath =
         ProtocolRecoveryMarkerPath(iniPath);
     bool markerFound = false;
@@ -3176,6 +3181,11 @@ bool PrepareTemporaryHostProtocolOverride(
         return false;
     }
 
+    const mod_settings::ScopedIniWriteLock writeLock;
+    if (!writeLock.Acquired())
+    {
+        return false;
+    }
     RestoreTemporaryHostProtocolOverride(
         "superseded by new Revival netplay session Host attempt");
     if (g_temporaryHostProtocolOverride.lifecycle.Active())
@@ -3270,6 +3280,11 @@ void RestoreTemporaryHostProtocolOverride(const char* reason)
         return;
     }
 
+    const mod_settings::ScopedIniWriteLock writeLock;
+    if (!writeLock.Acquired())
+    {
+        return;
+    }
     bool currentExists = false;
     std::wstring currentValue;
     if (!ReadProtocolValue(
@@ -3796,7 +3811,7 @@ bool BeginOptionsIniAccess(
         return false;
     }
 
-    g_temporaryHostProtocolMutex.lock();
+    std::unique_lock<std::recursive_mutex> overrideLock(g_temporaryHostProtocolMutex);
     if (!g_temporaryHostProtocolOverride.lifecycle.Active())
     {
         std::wstring wideIniPath = GameDirectoryWide();
@@ -3809,7 +3824,6 @@ bool BeginOptionsIniAccess(
                 wideIniPath,
                 "Options EfzRevival.ini access"))
         {
-            g_temporaryHostProtocolMutex.unlock();
             return false;
         }
     }
@@ -3818,9 +3832,9 @@ bool BeginOptionsIniAccess(
     if (writeAccess
         && g_temporaryHostProtocolOverride.lifecycle.Active())
     {
-        g_temporaryHostProtocolMutex.unlock();
         return false;
     }
+    (void)overrideLock.release(); // EndOptionsIniAccess releases the successful acquisition.
     return true;
 }
 
@@ -3840,6 +3854,11 @@ bool WriteIni(
 {
     std::lock_guard<std::recursive_mutex> overrideLock(
         g_temporaryHostProtocolMutex);
+    const mod_settings::ScopedIniWriteLock writeLock;
+    if (!writeLock.Acquired())
+    {
+        return false;
+    }
 
     std::wstring wideIniPath = GameDirectoryWide();
     if (!wideIniPath.empty())
