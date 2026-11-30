@@ -80,6 +80,22 @@ void DeriveSideSource()
     const netplay::bridge::NetbridgeStatus st = netplay::bridge::GetStatus();
     const auto role = static_cast<netplay::bridge::NetbridgeRole>(st.role);
 
+    // st.role outlives the online session that set it; Revival's own role flag says what is running now.
+    int liveRoleFlag = netplay::bridge::takeover::ReadRoleFlagFromRevival();
+    if (liveRoleFlag < 0)
+    {
+        liveRoleFlag = netplay::bridge::takeover::g_localRoleFlag;
+    }
+    if (liveRoleFlag == netplay::bridge::takeover::kLocalRoleLocalPlay
+        || liveRoleFlag == netplay::bridge::takeover::kLocalRoleTournament)
+    {
+        g_sideSource = SideSource::Offline;
+        g_localSide = (st.activePlayer == 0 || st.activePlayer == 1)
+            ? st.activePlayer
+            : 0;
+        return;
+    }
+
     if (role == netplay::bridge::NetbridgeRole::Spectate
         || role == netplay::bridge::NetbridgeRole::JoinSpectate
         || st.roleFlag == kRoleFlagSpectate)

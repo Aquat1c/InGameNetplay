@@ -7940,6 +7940,9 @@ static int __fastcall OurPerFrameTickHook(void* exeThis, void*)
         }
     }
 
+    // Before the gate: a launcher-attached Tournament skips everything below outside the title screen. No-op in battle.
+    netplay::interop::charselect::TickGameThread();
+
     if (!NeedsPostNativeControlPath(nativeTickSkippedForFatalError))
     {
         return result;
@@ -8014,7 +8017,6 @@ static int __fastcall OurPerFrameTickHook(void* exeThis, void*)
     {
         --s_exportBoundaryPublishes;
     }
-    netplay::interop::charselect::TickGameThread();
 
     const uintptr_t exeThisAddr = reinterpret_cast<uintptr_t>(exeThis);
     const uintptr_t currentSession = ReadSessionPtrRaw();

@@ -47,9 +47,13 @@ bool AreOnlineCustomColorsEnabled() { return true; }
 bool IsModInteropLoopbackEnabled() { return loopbackEnabled; }
 }
 namespace netplay::bridge {
-NetbridgeStatus GetStatus() { NetbridgeStatus s{}; s.role = -1; s.roleFlag = 2; return s; }
+int statusRole = -1;
+int nativeRoleFlag = 2;
+NetbridgeStatus GetStatus() { NetbridgeStatus s{}; s.role = statusRole; s.roleFlag = 2; return s; }
 }
 namespace netplay::bridge::takeover {
+int g_localRoleFlag = 2;
+int ReadRoleFlagFromRevival() { return netplay::bridge::nativeRoleFlag; }
 bool HasNetplayPerFrameTickHookInstalled() { return frameHookInstalled; }
 }
 namespace netplay::interop::socket_transport {
@@ -346,6 +350,26 @@ int main()
     Expect(!g_stockValid[0] && !g_stockValid[1], "init cannot capture portraits not yet loaded");
     Expect(!g_localRowCache[0].valid && !g_localRowCache[1].valid,
            "reentering character select invalidates file cache");
+
+    // A finished online session leaves its role behind; offline modes must not inherit it.
+    for (int staleRole : {0, 1, 2})
+    {
+        netplay::bridge::statusRole = staleRole;
+        for (int offlineFlag : {2, 3})
+        {
+            netplay::bridge::nativeRoleFlag = offlineFlag;
+            (void)HookInit(cs, nullptr);
+            Expect(g_sideSource == SideSource::Offline && SideIsLocal(0) && SideIsLocal(1),
+                   "stale online role is ignored in local play and Tournament");
+        }
+    }
+    netplay::bridge::statusRole = 1;
+    netplay::bridge::nativeRoleFlag = 0;
+    (void)HookInit(cs, nullptr);
+    Expect(g_sideSource == SideSource::OnlinePlayer && g_localSide == 1 && !SideIsLocal(0),
+           "a live online session still uses its own role");
+    netplay::bridge::statusRole = -1;
+    netplay::bridge::nativeRoleFlag = 2;
     RemoveDirectoryA("ikumi");
     SetCurrentDirectoryA(oldDir);
     RemoveDirectoryA(fixtureDir.c_str());
